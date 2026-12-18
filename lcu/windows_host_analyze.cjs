@@ -150,7 +150,8 @@ class Scan {
       const at = this.parents.at(-1) === node ? this.parents.length - 1 : this.parents.length;
       let list = this.freeRefs.get(name);
       if (!list) this.freeRefs.set(name, list = []);
-      list.push({node, parent: this.parents[at - 1], grandparent: this.parents[at - 2]});
+      list.push({node, parent: this.parents[at - 1], grandparent: this.parents[at - 2],
+        declaration: this.parents[at - 3], container: this.parents[at - 4]});
     }
   }
 
@@ -380,6 +381,23 @@ class Scan {
   program(node) {
     this.scoped(hoistedNames(node.body), () => { for (const s of node.body) this.visit(s); });
   }
+}
+
+// Scan visits declaration initializers directly and skips the block of a function body.
+// Revisit the statements without binding the listener handle, so nested shadows still
+// resolve locally but every use of this handle must be a direct close() call.
+function onlyClosesListener({grandparent: call, declaration, container}) {
+  if (declaration?.type !== 'VariableDeclaration' || !['const', 'let'].includes(declaration.kind)) return false;
+  const id = declaration.declarations.find(d => d.init === call)?.id;
+  if (id?.type !== 'Identifier') return false;
+  const block = container?.type === 'BlockStatement' ? container : container?.body;
+  if (block?.type !== 'BlockStatement' || !block.body.includes(declaration)) return false;
+  const scan = Object.assign(new Scan(), {trackRefs: true});
+  for (const statement of block.body) scan.visit(statement);
+  return (scan.freeRefs.get(id.name) || []).every(({node, parent: member, grandparent: use}) =>
+    member?.type === 'MemberExpression' && member.object === node && !member.computed &&
+    member.property.name === 'close' && use?.type === 'CallExpression' && use.callee === member &&
+    use.arguments.length === 0);
 }
 
 function classify(spec) {
@@ -872,7 +890,8 @@ function hostModule(source, webpackRequire = null, inlined = null) {
       if (!refs.length) continue;
       const exports = new Set();
       let ok = true;
-      for (const {node, parent: member, grandparent: call} of refs) {
+      for (const ref of refs) {
+        const {node, parent: member, grandparent: call} = ref;
         if (member?.type !== 'MemberExpression' || member.computed || member.optional || member.object !== node ||
             member.property.type !== 'Identifier' ||
             call?.type !== 'CallExpression' || call.optional || call.callee !== member || call.arguments.length !== 2) {
@@ -882,7 +901,8 @@ function hostModule(source, webpackRequire = null, inlined = null) {
         const cb = call.arguments[1];
         if (!cb || !/^(?:Arrow)?FunctionExpression$/.test(cb.type) ||
             cb.params.length > 1 || cb.params.some(param => param.type === 'RestElement') ||
-            cb.params.some(usesArguments) || (cb.type === 'FunctionExpression' && usesArguments(cb.body))) {
+            cb.params.some(usesArguments) || (cb.type === 'FunctionExpression' && usesArguments(cb.body)) ||
+            !onlyClosesListener(ref)) {
           ok = false;
           break;
         }
@@ -990,7 +1010,7 @@ function pipeListenerShim(requireName, id, exportName) {
     `if(!settled){settled=true;server.off("listening",onReady);server.off("error",onStartError);resolveReady()}` +
     `server.on("error",()=>{});` +
     `try{server.close(()=>{if(listenOk&&process.platform!=="win32")try{fs.unlinkSync(pipePath)}catch{}})}catch{}};` +
-    `return{creationTime:String(Date.now()),close};}};};`;
+    `return{close};}};};`;
 }
 
 // The app's own entry with its last statements, which start the app, replaced: it registers

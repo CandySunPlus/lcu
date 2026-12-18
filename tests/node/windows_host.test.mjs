@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -63,8 +63,7 @@ const webpackMembers = (host = webpackHost(), extra = {}) => ({
 
 const factory = (body, prelude = '') => `${prelude}\nfunction Kne(${OPTIONS}){${body};return {closeActiveTurn(){},nativePipeDirectory}}\n`;
 
-function fixture(t) {
-  const base = temporary(t);
+function fixture(t, base = temporary(t)) {
   const app = join(base, 'original');
   const archive = join(app, 'app/resources/app.asar');
   const members = (main, extra = {}) => ({ [MAIN]: main,
@@ -501,7 +500,10 @@ console.log(JSON.stringify({first, second, handlers, ended, written}));`;
 });
 
 test('an inlined webpack factory with Electron pipe helpers extracts cleanly and runs over Node net', async (t) => {
-  const f = fixture(t);
+  // The absolute client path includes the UUID pipe name and must fit macOS sockaddr_un.
+  const base = process.platform === 'win32' ? temporary(t) : mkdtempSync('/tmp/lcu-ipc-');
+  if (process.platform !== 'win32') t.after(() => rmSync(base, { recursive: true, force: true }));
+  const f = fixture(t, base);
   const rspackRuntime = runtime(ENTRY_TABLE).replace(
     'r.d=(e,t)=>{for(var n in t)r.o(t,n)&&!r.o(e,n)&&Object.defineProperty(e,n,{enumerable:!0,get:t[n]})}',
     'r.d=(e,t,n)=>{var s=(t,n)=>{for(var a in t)r.o(t,a)&&!r.o(e,a)&&Object.defineProperty(e,a,{enumerable:!0,[n]:t[a]})};s(t,"get"),s(n,"value")}',
@@ -510,7 +512,7 @@ test('an inlined webpack factory with Electron pipe helpers extracts cleanly and
     'var p=r(10),d=r(40),dp=r(50),pl=r(60);const LIMIT=3;' +
     'function boot(){return r(20).app.whenReady()}' +
     'function start(){const outer=1;return function({getCodexCliPath:g,nativePipeDirectory:dir=dp.D,windowsHelperPath:i,windowsHelperTransportModulePath:a}){' +
-    `const server=pl.l(dir,(${cbArgs})=>{socket.on("data",chunk=>{socket.write(Buffer.concat([Buffer.from("ok:"),chunk]))})});` +
+    `let server=pl.l(dir,(${cbArgs})=>{socket.on("data",chunk=>{socket.write(Buffer.concat([Buffer.from("ok:"),chunk]))})});` +
     `return {pipePath:dir,closeActiveTurn:async()=>false,dispose:async()=>{server.close()},probe:p.basename("x/y.txt")+d.a+LIMIT+":"+g()${body}};` +
     '}({getCodexCliPath:()=>"c",windowsHelperPath:"h",windowsHelperTransportModulePath:"t"})}}};';
   const defaultPipeChunk = 'exports.ids=[4],exports.modules={50(e,t,r){"use strict";var x=r(20);' +
@@ -580,6 +582,10 @@ const factory=require(process.argv[2]);
   f.layoutError(buildMembers(inlinedChunk().replace('const outer=1;', 'const LIMIT=9;')), /captures enclosing local binding LIMIT/);
   f.layoutError(buildMembers(inlinedChunk('+dp.flag')), /depends on Electron/);
   f.layoutError(buildMembers(inlinedChunk('', 'socket,peerPid')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk('+server.creationTime')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk('+server["creationTime"]')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk().replace('server.close()', 'const alias=server;alias.close()')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk().replace('let server=', 'let {creationTime,close}=').replace('server.close()', 'close()')), /depends on Electron/);
   f.layoutError(buildMembers(inlinedChunk().replace('(socket)=>{socket.on("data",chunk=>{socket.write', '(...args)=>{args[0].on("data",chunk=>{args[0].write')), /depends on Electron/);
   f.layoutError(buildMembers(inlinedChunk().replace('(socket)=>{', 'function(socket){arguments.length;')), /depends on Electron/);
   f.layoutError(buildMembers(undefined, { [`${LOCATION}early-bootstrap-5-h.js`]: pipeListenerChunk('unrelated-addon.node') }), /depends on Electron/);
@@ -593,5 +599,9 @@ const factory=require(process.argv[2]);
     cwd: join(failingEntry, '..'), encoding: 'utf8', timeout: 10000,
     env: { ...minimalEnv(), CODEX_CLI_PATH: 'cli', LCU_WRE_HELPER_PATH: 'helper.exe', LCU_WRE_TRANSPORT_PATH: 'transport.js' },
   });
-  assert.notEqual(failRes.status, 0);
+  assert.ifError(failRes.error);
+  assert.equal(failRes.signal, null);
+  assert.equal(failRes.status, 1, failRes.stderr);
+  assert.match(failRes.stderr, /listen [A-Z]+: .*bad\.sock/);
+  assert.equal(failRes.stdout, '');
 });
