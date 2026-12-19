@@ -589,6 +589,11 @@ const factory=require(process.argv[2]);
   f.layoutError(buildMembers(inlinedChunk().replace('(socket)=>{socket.on("data",chunk=>{socket.write', '(...args)=>{args[0].on("data",chunk=>{args[0].write')), /depends on Electron/);
   f.layoutError(buildMembers(inlinedChunk().replace('(socket)=>{', 'function(socket){arguments.length;')), /depends on Electron/);
   f.layoutError(buildMembers(undefined, { [`${LOCATION}early-bootstrap-5-h.js`]: pipeListenerChunk('unrelated-addon.node') }), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk(',x:pl2.l(dir,(s,peerPid)=>peerPid)').replace('pl=r(60);', 'pl=r(60),pl2=r(60);')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk(',x:r(50).flag')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk(',x:r(Number(50)).flag')), /depends on Electron/);
+  f.layoutError(buildMembers(inlinedChunk(',x:r.apply(null,[60])')), /depends on Electron/);
+  assert.equal(f.plan(buildMembers(inlinedChunk(',lazy:()=>r.bind(r,40)'))).factory, '<inlined>');
   f.layoutError(buildMembers(undefined, { [`${LOCATION}early-bootstrap-2-h.js`]: '"use strict";exports.ids=[2],exports.modules={40:(e,t,r)=>{e.exports={a:r(60)}}};' }),
     /depends on Electron/);
 

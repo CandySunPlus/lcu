@@ -851,17 +851,45 @@ function hostModule(source, webpackRequire = null, inlined = null) {
   pieces.push(inlined ? `module.exports = (${factorySource});` : `module.exports = ${factory.id.name};`, '');
   specs.delete(`./${WEBPACK_RUNTIME}`);
   const writtenInIncluded = name => [...included].some(entry => entry.written.has(name));
+  const allFreeRefsOf = name => {
+    const refs = [];
+    for (const entry of included) for (const item of entry.freeRefs.get(name) || []) refs.push(item);
+    return refs;
+  };
+  // Uses of the webpack require in the extracted code that may load module `id`: everything except
+  // a direct numeric call `r(otherId)`, a bound numeric import `r.bind(r|null, otherId)` (including
+  // the `r` receiver argument), or a non-loading webpack helper call (`r.n`, `r.d`, `r.r`, `r.o`).
+  const isBoundOtherImport = (call, id) => {
+    const callee = call?.type === 'CallExpression' && !call.optional ? call.callee : null;
+    if (callee?.type !== 'MemberExpression' || callee.computed || callee.optional ||
+        callee.object.type !== 'Identifier' || callee.object.name !== webpackRequire ||
+        callee.property.type !== 'Identifier' || callee.property.name !== 'bind') return false;
+    const arg = call.arguments[1];
+    return call.arguments.length === 2 && arg?.type === 'Literal' && typeof arg.value === 'number' && arg.value !== id;
+  };
+  const importSites = id => allFreeRefsOf(webpackRequire).filter(({node, parent, grandparent}) => {
+    if (parent?.type === 'CallExpression' && !parent.optional && parent.callee === node) {
+      const arg = parent.arguments[0];
+      return !(parent.arguments.length === 1 && arg?.type === 'Literal' && typeof arg.value === 'number' && arg.value !== id);
+    }
+    if (parent?.type === 'MemberExpression' && !parent.computed && !parent.optional && parent.object === node &&
+        parent.property.type === 'Identifier' && grandparent?.type === 'CallExpression' && !grandparent.optional &&
+        grandparent.callee === parent) {
+      if (['n', 'd', 'r', 'o'].includes(parent.property.name)) return false;
+      if (parent.property.name === 'bind') return !isBoundOtherImport(grandparent, id);
+    }
+    if (parent?.type === 'CallExpression' && parent.arguments[0] === node && isBoundOtherImport(parent, id)) {
+      return false;
+    }
+    return true;
+  }).length;
   const singleWebpackImport = name => {
     const list = providers.get(name);
     if (!list || list.length !== 1 || assignments.has(name) || writtenInIncluded(name)) return null;
     const [provider] = list;
     if (!['let', 'const', 'var'].includes(provider.kind) || !webpackImport(provider)) return null;
-    return {provider, id: provider.node.init.arguments[0].value};
-  };
-  const allFreeRefsOf = name => {
-    const refs = [];
-    for (const entry of included) for (const item of entry.freeRefs.get(name) || []) refs.push(item);
-    return refs;
+    const id = provider.node.init.arguments[0].value;
+    return importSites(id) === 1 ? {provider, id} : null;
   };
   let defaultPipe = null;
   let defaultPipeBinding = null;
